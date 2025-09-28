@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Guess Where They’re From — Arabs (Endless)</title>
+  <style>
+    :root {
+      --bg1: #f8fafc;
+      --bg2: #eef2f7;
+      --card: #ffffff;
+      --text: #0f172a;
+      --muted: #64748b;
+      --border: #e2e8f0;
+      --green-bg: #ecfdf5;
+      --green-bd: #a7f3d0;
+      --rose-bg: #fff1f2;
+      --rose-bd: #fecdd3;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, Inter, Arial, sans-serif;
+      background: linear-gradient(to bottom, var(--bg1), var(--bg2));
+      min-height: 100vh; display: grid; place-items: center; padding: 24px;
+      color: var(--text);
+    }
+    .card {
+      width: 100%; max-width: 960px; background: var(--card); border-radius: 20px;
+      box-shadow: 0 8px 30px rgba(2, 8, 23, 0.08); border: 1px solid var(--border);
+      padding: 24px; display: grid; gap: 20px;
+    }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .muted { color: var(--muted); font-size: 14px; }
+    .title { font-weight: 600; display: flex; align-items: center; gap: 8px; }
+    .stage {
+      position: relative; width: 100%; aspect-ratio: 16 / 9; background: #e5e7eb;
+      border-radius: 16px; overflow: hidden; display: grid; place-items: center;
+    }
+    .stage img { width: 100%; height: 100%; object-fit: cover; }
+    .center { text-align: center; }
+    .btn {
+      appearance: none; border: 1px solid var(--border); background: #fff; color: var(--text);
+      padding: 12px 14px; border-radius: 14px; cursor: pointer; transition: 120ms ease;
+      width: 100%; text-align: left; font-size: 15px;
+    }
+    .btn:hover { border-color: #cbd5e1; }
+    .btn-inline { width: auto; text-align: center; }
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 12px; }
+    .ok { background: var(--green-bg); border-color: var(--green-bd); }
+    .bad { background: var(--rose-bg); border-color: var(--rose-bd); }
+    .footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .small { font-size: 12px; color: #94a3b8; text-align: center; }
+    @media (max-width: 560px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="row">
+      <div class="title">👤 Guess Where They’re From — Arabs</div>
+      <div class="muted" id="progress">Round 1 • Score 0</div>
+    </div>
+
+    <div class="stage" id="stage">
+      <div class="muted">Loading…</div>
+    </div>
+
+    <div class="center" id="questionText" style="font-weight:600;font-size:18px"></div>
+
+    <div class="grid" id="options"></div>
+
+    <div class="footer">
+      <div class="muted" id="feedback">Pick an answer</div>
+      <div style="display:flex; gap:8px;">
+        <button class="btn btn-inline" id="resetBtn">Reset</button>
+        <button class="btn btn-inline" id="nextBtn">Next</button>
+      </div>
+    </div>
+
+    <div class="small">
+      People are fetched from Wikidata (ethnic group: Arabs; Arab League citizenship). Images are from Wikipedia.
+      No repeats are stored in your browser.
+    </div>
+  </main>
+
+  <script>
+    // ---------- Config ----------
+    const ARAB_COUNTRIES = [
+      "Algeria","Bahrain","Comoros","Djibouti","Egypt","Iraq","Jordan","Kuwait",
+      "Lebanon","Libya","Mauritania","Morocco","Oman","Palestine","Qatar",
+      "Saudi Arabia","Somalia","Sudan","Syria","Tunisia","United Arab Emirates","Yemen"
+    ];
+    const SEEN_KEY = "people_game_seen_ids_arabs_html_v1";
+    const MIN_QUEUE = 20;
+
+    // ---------- State ----------
+    let queue = [];
+    let seen = loadSeen();
+    let question = null;
+    let imageUrl = null;
+    let round = 1;
+    let score = 0;
+    let selected = null;
+    let isCorrect = null;
+    let hardStop = null;
+    let fetching = false;
+
+    // ---------- Elements ----------
+    const progressEl = document.getElementById("progress");
+    const stageEl = document.getElementById("stage");
+    const optionsEl = document.getElementById("options");
+    const feedbackEl = document.getElementById("feedback");
+    const nextBtn = document.getElementById("nextBtn");
+    const resetBtn = document.getElementById("resetBtn");
+    const questionTextEl = document.getElementById("questionText");
+
+    // ---------- Utils ----------
+    function shuffle(a){ const b=a.slice(); for(let i=b.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1)); [b[i],b[j]]=[b[j],b[i]];} return b; }
+    function sampleDistinct(arr, n, pred){ const f=arr.filter(pred); return shuffle(f).slice(0,n); }
+    function saveSeen(s){ try{ localStorage.setItem(SEEN_KEY, JSON.stringify(Array.from(s))); }catch{} }
+    function loadSeen(){ try{ const raw=localStorage.getItem(SEEN_KEY); return raw? new Set(JSON.parse(raw)) : new Set(); }catch{ return new Set(); } }
+    const WIKI_SUMMARY = (title) => `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title)}`;
+
+    async function fetchRandomArabPeopleBatch(limit=50){
+      const endpoint = "https://query.wikidata.org/sparql";
+      const query = `
+        SELECT ?person ?personLabel ?countryLabel ?enTitle WHERE {
+          ?person wdt:P31 wd:Q5 .
+          ?person wdt:P172 wd:Q7150 .
+          ?person wdt:P27 ?country .
+          ?country wdt:P463 wd:Q7172 .
+          ?person wdt:P18 ?image .
+          OPTIONAL {
+            ?article schema:about ?person ;
+                     schema:inLanguage "en" ;
+                     schema:isPartOf <https://en.wikipedia.org/> ;
+                     schema:name ?enTitle .
+          }
+          FILTER(BOUND(?enTitle))
+          SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+        }
+        ORDER BY RAND()
+        LIMIT ${limit}
+      `.trim();
+      const res = await fetch(`${endpoint}?query=${encodeURIComponent(query)}`, {
+        headers: { "Accept": "application/sparql-results+json" }
+      });
+      if(!res.ok) throw new Error("SPARQL failed");
+      const json = await res.json();
+      const rows = json?.results?.bindings ?? [];
+      return rows.map(b => ({
+        id: (b.person?.value || "").replace("http://www.wikidata.org/entity/",""),
+        name: b.personLabel?.value || "",
+        country: b.countryLabel?.value || "",
+        enTitle: b.enTitle?.value || ""
+      })).filter(r => r.id && r.name && r.country && r.enTitle);
+    }
+
+    // ---------- Queue management ----------
+    async function topUpQueue(minSize=MIN_QUEUE){
+      if(fetching) return;
+      if(queue.length >= minSize) return;
+      fetching = true;
+      try{
+        const newQueue = queue.slice();
+        const maxAttempts = 6;
+        let attempts = 0;
+        while(newQueue.length < minSize && attempts < maxAttempts){
+          attempts++;
+          const batch = await fetchRandomArabPeopleBatch(50);
+          const existingIds = new Set(newQueue.map(p=>p.id));
+          for(const p of batch){
+            if(seen.has(p.id)) continue;
+            if(!ARAB_COUNTRIES.includes(p.country)) continue;
+            if(!existingIds.has(p.id)){ existingIds.add(p.id); newQueue.push(p); }
+          }
+        }
+        queue = newQueue;
+        if(queue.length === 0){
+          hardStop = "We’re out of new Arab people to show. You’ve seen them all on this device!";
+        }
+      }catch(e){
+        // keep quiet; UI will show loaders/fallbacks
+      }finally{
+        fetching = false;
+        maybeBuildQuestion();
+      }
+    }
+
+    function buildQuestion(){
+      if(queue.length === 0) return null;
+      const [answer, ...rest] = queue;
+      let distractors = sampleDistinct(rest.map(p=>p.country), 3, c => c !== answer.country);
+      if(distractors.length < 3){
+        const needed = 3 - distractors.length;
+        const extra = sampleDistinct(ARAB_COUNTRIES, needed, c => c !== answer.country && !distractors.includes(c));
+        distractors = distractors.concat(extra);
+      }
+      const options = shuffle([answer.country, ...distractors]).slice(0,4);
+      return { answer, options };
+    }
+
+    function nextRound(){
+      if(hardStop) return;
+      round++;
+      selected = null;
+      isCorrect = null;
+      imageUrl = null;
+      feedbackEl.textContent = "Pick an answer";
+      stageLoading();
+
+      if(question?.answer){ seen.add(question.answer.id); saveSeen(seen); }
+
+      // consume one from queue
+      if(queue.length > 0){ queue = queue.slice(1); }
+      topUpQueue();
+      maybeBuildQuestion();
+      renderProgress();
+    }
+
+    function resetProgress(){
+      if(!confirm("Reset your seen history? You may encounter previously seen people again.")) return;
+      seen = new Set(); saveSeen(seen);
+      // keep current queue; new fetches will allow previously filtered IDs
+      topUpQueue();
+    }
+
+    function maybeBuildQuestion(){
+      if(hardStop){ stageMessage(hardStop); return; }
+      if(!question){
+        question = buildQuestion();
+        if(question) { fetchImage(); renderQuestion(); }
+      } else if(queue.length > 0 && queue[0].id !== question.answer.id){
+        question = buildQuestion();
+        if(question) { fetchImage(); renderQuestion(); }
+      }
+    }
+
+    // ---------- Rendering ----------
+    function renderProgress(){ progressEl.textContent = `Round ${round} • Score ${score}`; }
+
+    function stageLoading(){
+      stageEl.innerHTML = `<div class="muted">Loading…</div>`;
+    }
+    function stageImage(url, alt){
+      stageEl.innerHTML = "";
+      const img = document.createElement("img");
+      img.src = url; img.alt = alt || "Person"; img.referrerPolicy = "no-referrer";
+      stageEl.appendChild(img);
+    }
+    function stageFallback(name){
+      stageEl.innerHTML = `<div class="muted">Couldn’t load an image for <strong>${name}</strong>.</div>`;
+    }
+    function stageMessage(msg){
+      stageEl.innerHTML = `<div class="muted">${msg}</div>`;
+    }
+
+    function renderQuestion(){
+      if(!question){ return; }
+      questionTextEl.innerHTML = `Where is <i>“${question.answer.name}”</i> from?`;
+      optionsEl.innerHTML = "";
+      question.options.forEach(opt => {
+        const btn = document.createElement("button");
+        btn.className = "btn";
+        btn.textContent = opt;
+        btn.addEventListener("click", () => handleChoice(opt, btn));
+        optionsEl.appendChild(btn);
+      });
+    }
+
+    function handleChoice(opt, btnEl){
+      if(selected) return; // lock after first choice
+      selected = opt;
+      const correct = opt === question.answer.country;
+      isCorrect = correct;
+      if(correct){ score++; }
+
+      // style buttons
+      const children = Array.from(optionsEl.children);
+      children.forEach(el => {
+        const isThis = el.textContent === opt;
+        const isRight = el.textContent === question.answer.country;
+        el.classList.add(isRight ? "ok" : (isThis ? "bad" : ""));
+      });
+
+      feedbackEl.textContent = correct ? "Nice!" : `Correct: ${question.answer.country}`;
+      renderProgress();
+    }
+
+    async function fetchImage(){
+      if(!question) return;
+      stageLoading();
+      try{
+        const res = await fetch(WIKI_SUMMARY(question.answer.enTitle));
+        if(!res.ok) throw new Error("wiki summary failed");
+        const data = await res.json();
+        const url = (data?.originalimage && data.originalimage.source) || (data?.thumbnail && data.thumbnail.source) || null;
+        imageUrl = url;
+        if(url) stageImage(url, data?.titles?.display || data?.title || question.answer.name);
+        else stageFallback(question.answer.name);
+      }catch(e){
+        stageFallback(question.answer.name);
+      }
+    }
+
+    // ---------- Init ----------
+    nextBtn.addEventListener("click", nextRound);
+    resetBtn.addEventListener("click", resetProgress);
+    renderProgress();
+    stageLoading();
+    topUpQueue(); // will build and render question when ready
+  </script>
+</body>
+</html>
